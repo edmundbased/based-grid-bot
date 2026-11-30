@@ -7,7 +7,8 @@ Open-source grid trading bots for BTC perpetuals on the [Based API](https://docs
 - **[`python-ccxt/`](python-ccxt/README.md)**: the same grid in Python on [ccxt](https://github.com/ccxt/ccxt), kept
   short to show how standard Binance tooling works against the Based API.
 
-Both trade on the **testnet by default** and refuse mainnet unless you pass `--allow-mainnet`.
+Both trade on the **testnet by default**. `--network mainnet` trades real money, after a warning and a 10-second
+countdown (see [Networks](#networks)).
 
 ## What a grid bot does
 
@@ -37,10 +38,32 @@ parameters, signatures (HMAC-SHA256, or Ed25519), error codes and user data stre
 the resulting position, reduce-only orders trim, one-way mode only, hourly funding) are listed under
 [Differences from Binance](https://docs.based.trade/differences).
 
-## Get an API key (testnet)
+## Networks
 
-1. Open <https://atlas-testnet.based.trade/api-keys> and **connect the wallet** whose Atlas account the bot should trade
-   (it needs trading enabled on Atlas and some testnet USDT as margin).
+| `--network` | REST | WebSocket | API keys |
+|---|---|---|---|
+| `testnet` (default) | `https://api-testnet.based.trade` | `wss://api-testnet.based.trade` | <https://atlas-testnet.based.trade/api-keys> |
+| `mainnet` (real funds) | `https://api.based.trade` | `wss://api.based.trade` | <https://atlas.based.one/api-keys> |
+
+- Pick one with `--network testnet|mainnet` or the `BASED_NETWORK` environment variable; the flag wins. Each bot prints
+  the network and its API keys page at the top of its plan.
+- **A key works only on the network it was made on.** If the first signed request is refused (`-2014`/`-2015`), the
+  bots say the key may belong to the other network.
+- **`--network mainnet` is the opt-in for real funds.** A live mainnet run prints a warning and counts down 10 seconds
+  before it sends anything (Ctrl-C aborts); `--yes` skips the countdown. Dry runs never count down.
+- `--base-url` still points a bot at a host of your own (a proxy, say). On the API's own hosts it must agree with
+  `--network`, else the bot refuses to start. Any host but the testnet and this machine counts as mainnet. The older
+  `--allow-mainnet` still works, as the opt-in for a mainnet `--base-url`: on its own it changes nothing.
+- Market rules (tick, lot, minimum notional), the mark and, with a key, the fees, the account and the leverage cap are read
+  from the network the bot runs on. Without a key the plan assumes Atlas's base fee tier.
+
+## Get an API key
+
+Keys are per network: make a testnet key at <https://atlas-testnet.based.trade/api-keys> and a mainnet key at
+<https://atlas.based.one/api-keys>.
+
+1. Open the API keys page of the network and **connect the wallet** whose Atlas account the bot should trade (it needs
+   trading enabled on Atlas and some USDT as margin: testnet USDT on the testnet).
 2. Sign in on that page (the wallet signs a message; no transaction).
 3. **Create a key** with permission **TRADE**. Give it an IP allowlist and an expiry if you can.
 4. **Copy the API key and the secret.** The secret is shown once.
@@ -67,6 +90,10 @@ cd typescript
 npm ci
 npm run dry-run -- --range-pct 5 --grids 20 --order-usdt 50 --leverage 5      # no key needed: prints the plan
 npm start -- --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage 5   # live on testnet, with the key exported
+
+# mainnet: real funds, a mainnet key
+npm run dry-run -- --network mainnet --range-pct 5 --grids 20 --order-usdt 50 --leverage 5
+npm start -- --network mainnet --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage 5
 ```
 
 **Python with ccxt** (Python 3.10+):
@@ -76,6 +103,10 @@ cd python-ccxt
 python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 python grid_bot.py --dry-run --range-pct 5 --grids 20 --order-usdt 50 --leverage 5
 python grid_bot.py --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage 5
+
+# mainnet: real funds, a mainnet key
+python grid_bot.py --network mainnet --dry-run --range-pct 5 --grids 20 --order-usdt 50 --leverage 5
+python grid_bot.py --network mainnet --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage 5
 ```
 
 Start with `--dry-run`: it prints every level, the quantity after rounding to the market's lot, and the cross equity
@@ -107,8 +138,9 @@ Reference: [REST trade endpoints](https://docs.based.trade/rest/trade),
 
 ## Safety notes
 
-- **Testnet first.** Anything but the testnet host needs `--allow-mainnet`, and mainnet is real money. Run
-  `--dry-run`, then a small grid on testnet, and watch a few round trips and a Ctrl-C before anything else.
+- **Testnet first.** Mainnet is real money: it takes `--network mainnet`, and a live run there warns and counts down
+  10 s before sending anything. Run `--dry-run`, then a small grid on testnet, and watch a few round trips and a Ctrl-C
+  before anything else; then a mainnet `--dry-run` against your real account.
 - **Leverage is a cap on the resulting position.** On each side, the position at the mark plus every resting opening
   order (at the higher of its price and the mark, plus a reserve of 0.2% × leverage) plus the new order may not pass
   cross equity × leverage; past it, an order is refused with `-2027`. A grid rests many orders, so it needs more equity
@@ -147,8 +179,11 @@ side of its orders:
 - **Python (ccxt):** a grid round trip (sell filled, counter buy placed and filled, the sell put back), the dead-man
   switch cancelling every order about 55 s after a `kill -9`, and the Ctrl-C cleanup.
 
-Both also have offline test suites (vitest and pytest) against fake exchanges, and their dry runs are checked against
-the public testnet.
+**Mainnet** (`--network mainnet`) has been dry-run by both bots against the live API's public data (market rules, the
+mark), but neither has traded there: we have placed no orders on mainnet.
+
+Both also have offline test suites (vitest and pytest) against fake exchanges, including the network selection and the
+mainnet countdown.
 
 ## Repository layout
 
@@ -163,7 +198,7 @@ LICENSE         MIT
 
 - Based API docs: <https://docs.based.trade> ([quick start](https://docs.based.trade/quick-start),
   [differences from Binance](https://docs.based.trade/differences), [changelog](https://docs.based.trade/changelog))
-- API keys (testnet): <https://atlas-testnet.based.trade/api-keys>
+- API keys: testnet <https://atlas-testnet.based.trade/api-keys>, mainnet <https://atlas.based.one/api-keys>
 - Issues and security reports: see [SECURITY.md](SECURITY.md)
 
 ## License

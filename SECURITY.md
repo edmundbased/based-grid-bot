@@ -10,7 +10,7 @@ repository, not in a public issue. Describe what you saw and how to reproduce it
 
 Either way, **never paste an API key, a secret or a private key**, not even a testnet one, and redact them from logs
 before you share them (the bots never print them, but your shell history or `env` output might). If a key may have
-leaked, delete it at once on the API keys page (<https://atlas-testnet.based.trade/api-keys> on testnet): that stops it
-immediately.
+leaked, delete it at once on the API keys page of its network (<https://atlas-testnet.based.trade/api-keys> on testnet,
+<https://atlas.based.one/api-keys> on mainnet): that stops it immediately.
 
 Problems with the Based API itself (not with these bots) belong with the API; see <https://docs.based.trade>.
