@@ -43,7 +43,7 @@ HINTS = {
     -1008: "the platform is busy; nothing was sent",
     -1015: "too many orders for this account; nothing was sent",
     -1021: "timestamp outside recvWindow",
-    -2015: "API key refused: not a TRADE key, IP not on its allowlist, expired, or trading not enabled",
+    -2015: "API key refused: not a TRADE key, IP not on its allowlist, expired, made on the other network, or trading not enabled",
     -2019: "not enough margin",
     -2025: "too many open orders",
     -2027: "leverage cap: this side's position and resting orders would pass cross equity x leverage",

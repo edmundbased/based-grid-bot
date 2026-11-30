@@ -109,3 +109,75 @@ def test_errors_map_to_ccxt_classes_and_keep_the_api_code(status, code, cls):
         finally:
             await ex.close()
     asyncio.run(body())
+
+
+# ---- Networks ----
+
+from grid_bot import MAINNET_URL, ConfigError, resolve_network  # noqa: E402
+
+
+def test_network_picks_both_hosts_and_the_keys_page():
+    a = parse_args(GRID, env=KEYS)
+    assert (a.network, a.base_url, a.ws_base, a.keys_page) == (
+        "testnet", "https://api-testnet.based.trade", "wss://api-testnet.based.trade", "https://atlas-testnet.based.trade/api-keys")
+    # --network mainnet is the opt-in: no --allow-mainnet needed to trade there.
+    a = parse_args(["--network", "mainnet", *GRID], env=KEYS)
+    assert (a.network, a.base_url, a.ws_base, a.keys_page) == (
+        "mainnet", "https://api.based.trade", "wss://api.based.trade", "https://atlas.based.one/api-keys")
+    assert parse_args(GRID, env={**KEYS, "BASED_NETWORK": "mainnet"}).base_url == MAINNET_URL
+    assert parse_args(["--network", "testnet", *GRID], env={**KEYS, "BASED_NETWORK": "mainnet"}).base_url == TESTNET_URL
+    assert parse_args(["--network", "MAINNET", *GRID], env=KEYS).network == "mainnet"
+    assert parse_args(["--network", "mainnet", "--yes", *GRID], env=KEYS).yes is True
+    assert parse_args(GRID, env=KEYS).yes is False
+    for bad in (["--network", "devnet", *GRID], GRID):
+        with pytest.raises(SystemExit):
+            parse_args(bad, env={**KEYS, "BASED_NETWORK": "devnet"} if bad is GRID else KEYS)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_a_base_url_that_contradicts_the_network_is_refused(live):
+    with pytest.raises(ConfigError, match="is the mainnet API but --network is testnet"):
+        resolve_network("testnet", MAINNET_URL, False, live)
+    with pytest.raises(ConfigError, match="is the testnet API but --network is mainnet"):
+        resolve_network("mainnet", TESTNET_URL, False, live)
+    with pytest.raises(ConfigError, match="isn't the testnet host"):
+        resolve_network("testnet", "https://proxy.example", False, live)
+    with pytest.raises(SystemExit):
+        parse_args(GRID + ([] if live else ["--dry-run"]), env={**KEYS, "BASED_NETWORK": "testnet", "BASED_API_URL": MAINNET_URL})
+    # Agreeing is fine; a custom host with --network mainnet is that host, as mainnet; this machine is local.
+    assert resolve_network("mainnet", MAINNET_URL + "/", False, live)[:2] == ("mainnet", MAINNET_URL)
+    assert resolve_network("mainnet", "https://proxy.example", False, live) == (
+        "mainnet", "https://proxy.example", "wss://proxy.example", "https://atlas.based.one/api-keys")
+    assert resolve_network(None, "http://127.0.0.1:8080", False, live) == ("local", "http://127.0.0.1:8080", "ws://127.0.0.1:8080", None)
+
+
+def test_allow_mainnet_is_the_opt_in_for_a_mainnet_base_url_and_only_that():
+    with pytest.raises(ConfigError, match=r"real funds\. Pass --network mainnet \(or --allow-mainnet\)"):
+        resolve_network(None, MAINNET_URL, False, live=True)
+    with pytest.raises(ConfigError, match="not the testnet: trading there uses real funds"):
+        resolve_network(None, "https://proxy.example", False, live=True)
+    assert resolve_network(None, MAINNET_URL, True, live=True)[0] == "mainnet"
+    assert resolve_network(None, MAINNET_URL, False, live=False)[0] == "mainnet"  # a dry run needs no opt-in
+    a = parse_args(["--base-url", MAINNET_URL, "--allow-mainnet", *GRID], env=KEYS)
+    assert (a.network, a.keys_page) == ("mainnet", "https://atlas.based.one/api-keys")
+    # On its own it switches nothing: still the testnet.
+    assert parse_args(["--allow-mainnet", *GRID], env=KEYS).base_url == TESTNET_URL
+
+
+def test_mainnet_user_data_stream_url():
+    async def body():
+        ex = make_exchange(MAINNET_URL, "wss://api.based.trade")
+        try:
+            assert ex.urls["api"]["fapiPrivate"] == "https://api.based.trade/fapi/v1"
+            assert ex.get_private_ws_url("linear", "LK") == "wss://api.based.trade/private/ws?listenKey=LK"
+        finally:
+            await ex.close()
+    asyncio.run(body())
+
+
+def test_help_names_the_network_flags_and_both_key_pages(capsys):
+    with pytest.raises(SystemExit):
+        parse_args(["--help"], env={})
+    out = " ".join(capsys.readouterr().out.split())
+    for text in ("--network", "--yes", "--allow-mainnet", "https://atlas-testnet.based.trade/api-keys", "https://atlas.based.one/api-keys"):
+        assert text in out

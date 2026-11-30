@@ -4,10 +4,11 @@ A grid bot for BTC perpetuals on the Based API, written with ccxt: the Based API
 so ccxt's `binanceusdm` exchange works against it once its URLs point at Based (https://docs.based.trade).
 
     python grid_bot.py --dry-run --range-pct 5 --grids 20 --order-usdt 50 --leverage 5
+    python grid_bot.py --network mainnet --dry-run --range-pct 5 --grids 20 --order-usdt 50 --leverage 5
 
-Testnet by default; mainnet needs --allow-mainnet. Credentials come from the environment only (BASED_API_KEY,
-BASED_API_SECRET) and are never printed. Exit codes: 0 stopped as asked (or a dry run that fits), 1 refused or failed,
-130 a second Ctrl-C.
+Testnet by default; `--network mainnet` trades real funds, after a 10 s countdown (--yes skips it). Credentials come
+from the environment only (BASED_API_KEY, BASED_API_SECRET) and are never printed. Exit codes: 0 stopped as asked (or a
+dry run that fits), 1 refused or failed, 2 bad options, 130 a second Ctrl-C.
 """
 
 from __future__ import annotations
@@ -48,8 +49,15 @@ from grid import (
     price_text,
 )
 
-TESTNET_URL = "https://api-testnet.based.trade"
-MAINNET_URL = "https://api.based.trade"
+# The Based API's two networks: REST and WebSocket hosts, and the page where that network's API keys are made.
+NETWORKS = {
+    "testnet": {"rest": "https://api-testnet.based.trade", "ws": "wss://api-testnet.based.trade", "keys": "https://atlas-testnet.based.trade/api-keys"},
+    "mainnet": {"rest": "https://api.based.trade", "ws": "wss://api.based.trade", "keys": "https://atlas.based.one/api-keys"},
+}
+TESTNET_URL = NETWORKS["testnet"]["rest"]
+MAINNET_URL = NETWORKS["mainnet"]["rest"]
+MAINNET_COUNTDOWN_S = 10  # seconds to change one's mind before a live mainnet run sends anything
+READ_RETRY_S = 1.0  # first pause before a start-up read is tried again (then doubled)
 DEFAULT_SYMBOL = "BTC/USDT:USDT"
 
 DEADMAN_MS = 60_000  # countdownCancelAll window...
@@ -93,7 +101,7 @@ class BasedUSDM(ccxt.pro.binanceusdm):
             raise
 
 
-def make_exchange(base_url: str, api_key: str | None = None, secret: str | None = None) -> BasedUSDM:
+def make_exchange(base_url: str, ws_base: str | None = None, api_key: str | None = None, secret: str | None = None) -> BasedUSDM:
     ex = BasedUSDM(
         {
             "apiKey": api_key or "",
@@ -108,8 +116,8 @@ def make_exchange(base_url: str, api_key: str | None = None, secret: str | None 
     ex.urls["api"].update({name: f"{base_url}/fapi/v{v}" for name, v in FAPI_ROOTS.items()})
     ex.urls["api"]["fapiData"] = f"{base_url}/futures/data"
     # ccxt.pro opens the user data stream at <ws>/private/ws?listenKey=..., Binance's routed form, which the Based API
-    # serves (https://docs.based.trade/websocket/user-data-streams).
-    ex.urls["api"]["ws"]["linear"] = re.sub(r"^http", "ws", base_url) + "/ws"
+    # serves on both networks (https://docs.based.trade/websocket/user-data-streams).
+    ex.urls["api"]["ws"]["linear"] = (ws_base or re.sub(r"^http", "ws", base_url)) + "/ws"
     return ex
 
 
@@ -156,13 +164,52 @@ def setup_logging(verbose: bool, secrets: list[str | None]) -> Redact:
 # ---- Options ----
 
 
-def network_of(base_url: str) -> str:
+class ConfigError(ValueError):
+    """Options that can't be used together."""
+
+
+def host_kind(base_url: str) -> str:
+    """testnet or mainnet (the API's own hosts), local (this machine), or custom."""
     host = urlparse(base_url).hostname or ""
-    if host == urlparse(TESTNET_URL).hostname:
-        return "testnet"
+    for name, net in NETWORKS.items():
+        if host == urlparse(net["rest"]).hostname:
+            return name
     if host in ("localhost", "127.0.0.1", "::1"):
         return "local"
-    return "mainnet"
+    return "custom"
+
+
+def network_of(base_url: str) -> str:
+    """The network a REST base trades on. A custom host counts as mainnet (real funds): it may be one."""
+    kind = host_kind(base_url)
+    return "mainnet" if kind == "custom" else kind
+
+
+def resolve_network(network: str | None, base_url: str | None, allow_mainnet: bool, live: bool) -> tuple[str, str, str, str | None]:
+    """
+    (network, REST base, WebSocket base, keys page) from --network / BASED_NETWORK and --base-url / BASED_API_URL.
+    A --base-url on a known host must agree with an explicit --network; trading on mainnet needs --network mainnet
+    (or --allow-mainnet, the older opt-in, with a --base-url).
+    """
+    if network is not None:
+        network = network.strip().lower()
+        if network not in NETWORKS:
+            raise ConfigError(f"--network must be testnet or mainnet (got {network})")
+    if base_url is None:
+        net = NETWORKS[network or "testnet"]
+        return network or "testnet", net["rest"], net["ws"], net["keys"]
+    base_url = base_url.rstrip("/")
+    kind = host_kind(base_url)
+    if network and kind in NETWORKS and kind != network:
+        raise ConfigError(f"--base-url {base_url} is the {kind} API but --network is {network}: drop --base-url (--network picks the host) or make them agree")
+    if network == "testnet" and kind == "custom":
+        raise ConfigError(f"--base-url {base_url} isn't the testnet host, so it may trade real funds: use --network mainnet with it, or --network testnet without --base-url")
+    resolved = "mainnet" if kind == "custom" else kind
+    if resolved == "mainnet" and live and network != "mainnet" and not allow_mainnet:
+        what = "the mainnet API" if kind == "mainnet" else "not the testnet"
+        raise ConfigError(f"{base_url} is {what}: trading there uses real funds. Pass --network mainnet (or --allow-mainnet) to mean it.")
+    keys_network = kind if kind in NETWORKS else network
+    return resolved, base_url, re.sub(r"^http", "ws", base_url), NETWORKS[keys_network]["keys"] if keys_network else None
 
 
 def parse_args(argv: list[str] | None = None, env: dict | None = None) -> argparse.Namespace:
@@ -171,9 +218,13 @@ def parse_args(argv: list[str] | None = None, env: dict | None = None) -> argpar
         prog="grid_bot.py",
         description="A grid bot for Based API perpetuals, with ccxt. Testnet by default. "
         "Credentials: BASED_API_KEY and BASED_API_SECRET in the environment.",
+        epilog=f"API keys: testnet {NETWORKS['testnet']['keys']}, mainnet {NETWORKS['mainnet']['keys']}. "
+        "A key works only on the network it was made on.",
     )
-    p.add_argument("--base-url", default=env.get("BASED_API_URL") or TESTNET_URL, help=f"REST base (default {TESTNET_URL})")
-    p.add_argument("--allow-mainnet", action="store_true", help="required to trade anywhere but the testnet (real funds)")
+    p.add_argument("--network", type=str.lower, choices=list(NETWORKS), default=env.get("BASED_NETWORK") or None,
+                   help="testnet (default) or mainnet, which trades real funds (also BASED_NETWORK)")
+    p.add_argument("--base-url", default=env.get("BASED_API_URL") or None, help="a custom REST host instead of the network's (also BASED_API_URL)")
+    p.add_argument("--allow-mainnet", action="store_true", help="older opt-in, kept as an alias of --network mainnet for a --base-url on the mainnet (or a custom) host")
     p.add_argument("--symbol", default=DEFAULT_SYMBOL, help=f"ccxt symbol (default {DEFAULT_SYMBOL})")
     p.add_argument("--lower", type=Decimal, help="lowest grid price (with --upper)")
     p.add_argument("--upper", type=Decimal, help="highest grid price (with --lower)")
@@ -187,15 +238,16 @@ def parse_args(argv: list[str] | None = None, env: dict | None = None) -> argpar
     p.add_argument("--id-prefix", default="pygrid", help="clientOrderId prefix marking this bot's orders (default pygrid)")
     p.add_argument("--close-on-exit", action="store_true", help="on Ctrl-C, also close the position (reduce-only market)")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the checks; send nothing (needs no key)")
+    p.add_argument("--yes", action="store_true", help=f"mainnet: start without the {MAINNET_COUNTDOWN_S} s countdown (Ctrl-C to abort)")
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args(argv)
 
-    args.base_url = args.base_url.rstrip("/")
-    args.network = network_of(args.base_url)
+    try:
+        args.network, args.base_url, args.ws_base, args.keys_page = resolve_network(args.network, args.base_url, args.allow_mainnet, live=not args.dry_run)
+    except ConfigError as e:
+        p.error(str(e))
     args.api_key = (env.get("BASED_API_KEY") or "").strip() or None
     args.api_secret = (env.get("BASED_API_SECRET") or "").strip() or None
-    if args.network == "mainnet" and not args.allow_mainnet and not args.dry_run:
-        p.error(f"{args.base_url} is not the testnet: trading there uses real funds. Pass --allow-mainnet to mean it.")
     if (args.range_pct is None) == (args.lower is None and args.upper is None):
         p.error("give the range as --lower and --upper, or as --range-pct")
     if args.range_pct is None and (args.lower is None or args.upper is None):
@@ -214,6 +266,22 @@ def parse_args(argv: list[str] | None = None, env: dict | None = None) -> argpar
 
 
 # ---- Reads ----
+
+
+async def retry_read(what: str, fn, attempts: int = 3):
+    """
+    A start-up read, which is safe to repeat: tried again on a timeout, a dropped connection or a rate limit (ccxt
+    doesn't retry), at most `attempts` times in all. Anything else, and the last failure, is raised.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return await fn()
+        except ccxt.BaseError as e:
+            if attempt == attempts or classify(e) not in ("unknown", "not_sent"):
+                raise
+            wait = getattr(e, "retry_after", None) or READ_RETRY_S * 2 ** (attempt - 1)
+            log.warning(f"{what}: {describe(e)}; again in {wait:.0f} s ({attempt}/{attempts - 1})")
+            await asyncio.sleep(wait)
 
 
 async def read_position(ex: BasedUSDM, market: Market) -> Decimal:
@@ -255,12 +323,12 @@ class Prepared:
 
 async def prepare(ex: BasedUSDM, args: argparse.Namespace) -> Prepared:
     """Everything up to the decision to start; no writes."""
-    await ex.load_markets()  # GET /fapi/v1/exchangeInfo (and /fapi/v1/time for the clock)
+    await retry_read("exchangeInfo", ex.load_markets)  # GET /fapi/v1/exchangeInfo (and /fapi/v1/time for the clock)
     if args.symbol not in ex.markets:
         raise GridError(f"{args.symbol} isn't listed; try {DEFAULT_SYMBOL}")
     raw = ex.market(args.symbol)
     market = Market.from_ccxt(raw)
-    mark = dec((await ex.fetch_mark_price(market.symbol))["markPrice"])  # GET /fapi/v1/premiumIndex
+    mark = dec((await retry_read("premiumIndex", lambda: ex.fetch_mark_price(market.symbol)))["markPrice"])  # GET /fapi/v1/premiumIndex
     if args.range_pct is not None:
         lower, upper = mark * (1 - args.range_pct / 100), mark * (1 + args.range_pct / 100)
     else:
@@ -278,10 +346,16 @@ async def prepare(ex: BasedUSDM, args: argparse.Namespace) -> Prepared:
         p.problems.append(f"--leverage {leverage} is above {market.id}'s maximum of {market.max_leverage}x")
 
     if args.api_key and args.api_secret:
-        fee = await ex.fetch_trading_fee(market.symbol)  # GET /fapi/v1/commissionRate
+        try:
+            fee = await retry_read("commissionRate", lambda: ex.fetch_trading_fee(market.symbol))  # the first signed call
+        except ccxt.BaseError as e:
+            if api_code(e) in (-2014, -2015):
+                where = f"this is {args.network}" + (f", whose keys are made at {args.keys_page}" if args.keys_page else "")
+                raise GridError(f"{describe(e)}. This key may belong to the other network: keys work only on the network they were made on ({where})") from e
+            raise
         p.maker, p.taker, p.fees_assumed = dec(fee["maker"]), dec(fee["taker"]), False
-        p.equity = await read_equity(ex)
-        p.position = await read_position(ex, market)
+        p.equity = await retry_read("account", lambda: read_equity(ex))
+        p.position = await retry_read("positionRisk", lambda: read_position(ex, market))
         if p.position != 0:
             p.problems.append(f"{market.id} already has a position of {fmt(p.position)} {market.base}: close it first")
         need = p.cap.start_equity
@@ -322,6 +396,8 @@ def format_plan(p: Prepared, args: argparse.Namespace, title: str) -> str:
     lo, hi = plan.step_range()
     steps = pct(lo) if hi - lo < Decimal("0.00005") else f"{pct(lo)}-{pct(hi)}"
     row("API", f"{args.base_url} ({args.network})")
+    if args.keys_page:
+        row("API keys", f"{args.keys_page} (a key works only on the network it was made on)")
     row("Market", f"{m.symbol} ({m.id}), tick {fmt(m.tick)}, lot {fmt(m.step)}, min notional {fmt(m.min_notional)} {m.quote}, max leverage {m.max_leverage}x")
     row("Mark", price_text(p.mark))
     row("Range", f"{price_text(plan.levels[0])} - {price_text(plan.levels[-1])}, {plan.grids} grids, {args.spacing}: {steps} a grid")
@@ -371,6 +447,7 @@ class Bot:
         self.exit_code = 0
         self.deadman_armed = False
         self.started = time.monotonic()
+        self.sleep = asyncio.sleep  # the mainnet countdown's clock; tests replace it
 
     def request_stop(self, reason: str, code: int = 0) -> None:
         if not self.stop_event.is_set():
@@ -378,7 +455,27 @@ class Bot:
             log.warning(f"stopping: {reason}")
             self.stop_event.set()
 
+    async def mainnet_countdown(self) -> bool:
+        """
+        Live on mainnet: a warning, then MAINNET_COUNTDOWN_S seconds to abort with Ctrl-C before anything is sent (none
+        with --yes). False if a stop was asked for meanwhile.
+        """
+        bar = "!" * 78
+        print(f"\n{bar}\n  MAINNET: this bot trades REAL MONEY on {self.args.base_url}.\n  Orders, fills and losses are real.\n{bar}\n")
+        if self.args.yes:
+            log.warning("--yes: starting on mainnet without the countdown")
+            return not self.stop_event.is_set()
+        for s in range(MAINNET_COUNTDOWN_S, 0, -1):
+            if self.stop_event.is_set():
+                return False
+            log.warning(f"starting on MAINNET in {s} s: Ctrl-C to abort")
+            await self.sleep(1)
+        return not self.stop_event.is_set()
+
     async def run_until_stopped(self) -> int:
+        if self.args.network == "mainnet" and not await self.mainnet_countdown():
+            log.warning("aborted: nothing was sent")
+            return self.exit_code
         sym = self.market.symbol
         tasks: list[asyncio.Task] = []
         try:
@@ -568,11 +665,12 @@ class Bot:
 
 
 async def main_async(args: argparse.Namespace) -> int:
-    ex = make_exchange(args.base_url, args.api_key, args.api_secret)
+    ex = make_exchange(args.base_url, args.ws_base, args.api_key, args.api_secret)
     try:
         if args.api_key:
-            log.info(f"API key {args.api_key[:4]}... on {args.base_url}")
-        title = "Based grid bot (Python, ccxt) - DRY RUN: nothing is placed" if args.dry_run else f"Based grid bot (Python, ccxt) - LIVE on {args.network}"
+            log.info(f"API key {args.api_key[:4]}... on {args.base_url} ({args.network})")
+        network = "MAINNET (real funds)" if args.network == "mainnet" else args.network
+        title = f"Based grid bot (Python, ccxt) - {network} - " + ("DRY RUN: nothing is placed" if args.dry_run else "LIVE")
         try:
             prepared = await prepare(ex, args)
         except GridError as e:
