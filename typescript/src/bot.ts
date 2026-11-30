@@ -15,17 +15,17 @@
 
 import type { ApiOrder, GridApi, Side } from "./api.js";
 import { isErrorBody } from "./api.js";
-import type { BotConfig } from "./config.js";
+import { MAINNET_COUNTDOWN_S, type BotConfig } from "./config.js";
 import { formatSteps, stepsOf, stepsOfText } from "./decimal.js";
 import { GridEngine, updateFromEvent, updateFromOrder } from "./engine.js";
 import { codeOf, describeError, FATAL } from "./errors.js";
-import { analyseCap, buildPlan, profitProblem, type CapReport, type GridPlan } from "./grid.js";
+import { analyseCap, buildPlan, GridError, profitProblem, type CapReport, type GridPlan } from "./grid.js";
 import { isOwnOrder, newRunTag } from "./ids.js";
 import type { Logger } from "./log.js";
 import { formatPlan, formatStatus, formatSummary, type PlanContext } from "./report.js";
 import type { Usage } from "./rest.js";
 import { limitsFrom, rulesFrom, type ApiLimits, type SymbolRules } from "./rules.js";
-import { UserStream, wsBaseFor, type StreamHandlers } from "./stream.js";
+import { UserStream, type StreamHandlers } from "./stream.js";
 
 /** The REST client as the bot uses it (rest.ts' BasedRest). */
 export interface BotApi extends GridApi {
@@ -153,7 +153,17 @@ export class GridBot {
         api.commissionRate(rules.symbol),
         api.account(),
         api.positionRisk(rules.symbol),
-      ]);
+      ]).catch((e: unknown) => {
+        // The first signed calls: a key refused here is often a key made on the other network.
+        const code = codeOf(e);
+        if (code === -2014 || code === -2015) {
+          throw new GridError(
+            `${describeError(e)}. This key may belong to the other network: keys work only on the network they were made on ` +
+              `(this is ${cfg.network}${cfg.keysPage ? `, whose keys are made at ${cfg.keysPage}` : ""})`,
+          );
+        }
+        throw e;
+      });
       maxLeverage = brackets.find((b) => b.symbol === rules.symbol)?.brackets[0]?.initialLeverage ?? brackets[0]?.brackets[0]?.initialLeverage ?? maxLeverage;
       const m = Number(commission.makerCommissionRate);
       const t = Number(commission.takerCommissionRate);
@@ -247,6 +257,7 @@ export class GridBot {
       title,
       baseUrl: cfg.baseUrl,
       network: cfg.network,
+      keysPage: cfg.keysPage,
       clockOffsetMs: api.clockOffsetMs,
       rules,
       plan,
@@ -274,10 +285,29 @@ export class GridBot {
   }
 
   async dryRun(): Promise<number> {
-    const p = await this.prepare("Based grid bot · DRY RUN: nothing is placed");
+    const p = await this.prepare(`Based grid bot · ${networkLabel(this.cfg.network)} · DRY RUN: nothing is placed`);
     this.log.raw(formatPlan(p.context));
     this.log.raw(p.problems.length ? "\nDry run: the bot would refuse to start (above)." : "\nDry run: the bot would place the orders above. Nothing was sent.");
     return p.problems.length ? 1 : 0;
+  }
+
+  /**
+   * Live on mainnet: a warning, then MAINNET_COUNTDOWN_S seconds to abort with Ctrl-C before anything is sent (none
+   * with --yes). False if a stop was asked for meanwhile.
+   */
+  private async mainnetCountdown(): Promise<boolean> {
+    const bar = "!".repeat(78);
+    this.log.raw(`\n${bar}\n  MAINNET: this bot trades REAL MONEY on ${this.cfg.baseUrl}.\n  Orders, fills and losses are real.\n${bar}\n`);
+    if (this.cfg.yes) {
+      this.log.warn("--yes: starting on mainnet without the countdown");
+      return !this.stopRequest;
+    }
+    for (let s = MAINNET_COUNTDOWN_S; s > 0; s--) {
+      if (this.stopRequest) return false;
+      this.log.warn(`starting on MAINNET in ${s} s: Ctrl-C to abort`);
+      await this.sleep(1000);
+    }
+    return !this.stopRequest;
   }
 
   /** Ask the bot to stop (a signal, a stop-loss, a fatal error). The first request wins. */
@@ -290,11 +320,15 @@ export class GridBot {
 
   async start(): Promise<number> {
     this.startedAt = this.now();
-    const p = await this.prepare(`Based grid bot · LIVE on ${this.cfg.network} (run ${this.run})`);
+    const p = await this.prepare(`Based grid bot · ${networkLabel(this.cfg.network)} · LIVE (run ${this.run})`);
     this.log.raw(formatPlan(p.context));
     if (p.problems.length) {
       this.log.error("refusing to start (above)");
       return 1;
+    }
+    if (this.cfg.network === "mainnet" && !(await this.mainnetCountdown())) {
+      this.log.warn("aborted: nothing was sent");
+      return this.stopRequest?.code ?? 0;
     }
     const engine = new GridEngine({
       plan: p.plan,
@@ -368,7 +402,7 @@ export class GridBot {
       };
       this.stream = this.createStream
         ? this.createStream(handlers)
-        : new UserStream({ api: this.api, wsBase: this.cfg.wsUrl ?? wsBaseFor(this.cfg.baseUrl), symbol, log: this.log, handlers });
+        : new UserStream({ api: this.api, wsBase: this.cfg.wsUrl, symbol, log: this.log, handlers });
       await this.stream.start();
     });
     await step("arming the dead-man switch", async () => {
@@ -636,4 +670,9 @@ export class GridBot {
         }),
     );
   }
+}
+
+/** The network as the plan's title shows it. */
+function networkLabel(network: BotConfig["network"]): string {
+  return network === "mainnet" ? "MAINNET (real funds)" : network;
 }

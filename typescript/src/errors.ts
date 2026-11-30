@@ -50,7 +50,7 @@ const HINTS: Record<number, string> = {
   [-2011]: "cancel refused: the order is unknown or already ended",
   [-2013]: "no such order",
   [-2014]: "API key format invalid",
-  [-2015]: "API key refused: not a TRADE key, IP not on its allowlist, expired, or trading not enabled for the wallet",
+  [-2015]: "API key refused: not a TRADE key, IP not on its allowlist, expired, made on the other network, or trading not enabled for the wallet",
   [-2019]: "not enough margin",
   [-2022]: "reduce-only refused: no position on that side to reduce",
   [-2025]: "too many open orders on the account or market",

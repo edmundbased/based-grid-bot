@@ -9,6 +9,8 @@ export interface PlanContext {
   title: string;
   baseUrl: string;
   network: string;
+  /** Where this network's API keys are made. */
+  keysPage?: string | undefined;
   clockOffsetMs: number;
   rules: SymbolRules;
   plan: GridPlan;
@@ -40,6 +42,7 @@ export function formatPlan(c: PlanContext): string {
   const row = (k: string, v: string) => lines.push(`  ${k.padEnd(13)}${v}`);
   lines.push(c.title);
   row("API", `${c.baseUrl} (${c.network}), clock offset ${c.clockOffsetMs >= 0 ? "+" : ""}${c.clockOffsetMs} ms`);
+  if (c.keysPage) row("API keys", `${c.keysPage} (a key works only on the network it was made on)`);
   row(
     "Market",
     `${rules.symbol}, tick ${rules.tick.text}, lot ${rules.lot.text}, min qty ${formatSteps(rules.minQtySteps, rules.lot)}, ` +

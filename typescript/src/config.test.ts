@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, MAINNET_URL, networkOf, parseConfig, TESTNET_URL, usage } from "./config.js";
+import { ConfigError, hostKind, MAINNET_URL, NETWORKS, networkOf, parseConfig, TESTNET_URL, usage } from "./config.js";
 import { encodeClientOrderId, isOwnOrder, newRunTag, parseClientOrderId } from "./ids.js";
 import { memoryLogger } from "./log.js";
 
@@ -57,6 +57,63 @@ describe("config", () => {
     expect(networkOf("https://some-other.host")).toBe("mainnet");
   });
 
+  it("picks both hosts and the keys page from --network (or BASED_NETWORK); testnet by default", () => {
+    const grid = ["--range-pct", "5", "--qty", "0.001"];
+    expect(parseConfig(grid, KEYS)).toMatchObject({
+      network: "testnet",
+      baseUrl: "https://api-testnet.based.trade",
+      wsUrl: "wss://api-testnet.based.trade",
+      keysPage: "https://atlas-testnet.based.trade/api-keys",
+    });
+    // --network mainnet is the opt-in: no --allow-mainnet needed to trade there.
+    expect(parseConfig(["--network", "mainnet", ...grid], KEYS)).toMatchObject({
+      network: "mainnet",
+      baseUrl: "https://api.based.trade",
+      wsUrl: "wss://api.based.trade",
+      keysPage: "https://atlas.based.one/api-keys",
+    });
+    expect(parseConfig(grid, { ...KEYS, BASED_NETWORK: "mainnet" }).baseUrl).toBe(MAINNET_URL);
+    expect(parseConfig(["--network", "testnet", ...grid], { ...KEYS, BASED_NETWORK: "mainnet" }).baseUrl).toBe(TESTNET_URL);
+    expect(parseConfig(["--network", "MAINNET", ...grid], KEYS).network).toBe("mainnet");
+    expect(() => parseConfig(["--network", "devnet", ...grid], KEYS)).toThrow(/testnet, mainnet/);
+    expect(parseConfig(["--network", "mainnet", "--ws-url", "wss://ws.example/", ...grid], KEYS).wsUrl).toBe("wss://ws.example");
+    expect(parseConfig(["--network", "mainnet", "--yes", ...grid], KEYS).yes).toBe(true);
+    expect(parseConfig(grid, KEYS).yes).toBe(false);
+    for (const n of ["testnet", "mainnet"] as const) {
+      expect(NETWORKS[n].ws).toBe(NETWORKS[n].rest.replace("https:", "wss:"));
+      expect(hostKind(NETWORKS[n].rest)).toBe(n);
+    }
+  });
+
+  it("refuses a --base-url that contradicts --network", () => {
+    const grid = ["--range-pct", "5", "--qty", "0.001"];
+    for (const dry of [[], ["--dry-run"]]) {
+      expect(() => parseConfig(["--network", "testnet", "--base-url", MAINNET_URL, ...grid, ...dry], KEYS)).toThrow(/is the mainnet API but --network is testnet/);
+      expect(() => parseConfig(["--network", "mainnet", "--base-url", TESTNET_URL, ...grid, ...dry], KEYS)).toThrow(/is the testnet API but --network is mainnet/);
+      expect(() => parseConfig(["--network", "testnet", "--base-url", "https://proxy.example", ...grid, ...dry], KEYS)).toThrow(/isn't the testnet host/);
+    }
+    expect(() => parseConfig(grid, { ...KEYS, BASED_NETWORK: "testnet", BASED_API_URL: MAINNET_URL })).toThrow(/--network is testnet/);
+    // Agreeing is fine, and a custom host with --network mainnet is that host, as mainnet.
+    expect(parseConfig(["--network", "mainnet", "--base-url", MAINNET_URL, ...grid], KEYS).network).toBe("mainnet");
+    expect(parseConfig(["--network", "mainnet", "--base-url", "https://proxy.example/", ...grid], KEYS)).toMatchObject({
+      network: "mainnet",
+      baseUrl: "https://proxy.example",
+      wsUrl: "wss://proxy.example",
+      keysPage: "https://atlas.based.one/api-keys",
+    });
+    expect(parseConfig(["--base-url", "http://127.0.0.1:8080", ...grid], KEYS)).toMatchObject({ network: "local", keysPage: undefined });
+  });
+
+  it("keeps --allow-mainnet as the opt-in for a mainnet --base-url, and only that", () => {
+    const grid = ["--range-pct", "5", "--qty", "0.001"];
+    expect(() => parseConfig(["--base-url", MAINNET_URL, ...grid], KEYS)).toThrow(/real funds.*--network mainnet \(or --allow-mainnet\)/);
+    expect(() => parseConfig(["--base-url", "https://proxy.example", ...grid], KEYS)).toThrow(/not the testnet: trading there uses real funds/);
+    expect(parseConfig(["--base-url", MAINNET_URL, "--allow-mainnet", ...grid], KEYS)).toMatchObject({ network: "mainnet", keysPage: "https://atlas.based.one/api-keys" });
+    expect(parseConfig(["--base-url", "https://proxy.example", "--allow-mainnet", ...grid], KEYS).network).toBe("mainnet");
+    // On its own it switches nothing: still the testnet.
+    expect(parseConfig(["--allow-mainnet", ...grid], KEYS).baseUrl).toBe(TESTNET_URL);
+  });
+
   it("checks the range, the size and the stops", () => {
     const dry = (...a: string[]) => parseConfig(["--dry-run", ...a], {});
     expect(() => dry("--qty", "1")).toThrow(/give the range/);
@@ -79,9 +136,11 @@ describe("config", () => {
 
   it("documents every flag in --help", () => {
     const text = usage();
-    for (const flag of ["--base-url", "--allow-mainnet", "--ed25519-key", "--range-pct", "--grids", "--spacing", "--mode", "--qty", "--order-usdt", "--leverage", "--post-only", "--max-position", "--stop-below", "--stop-above", "--stop-out-of-range", "--close-on-exit", "--dry-run", "--deadman-sec"]) {
+    for (const flag of ["--network", "--yes", "--base-url", "--allow-mainnet", "--ed25519-key", "--range-pct", "--grids", "--spacing", "--mode", "--qty", "--order-usdt", "--leverage", "--post-only", "--max-position", "--stop-below", "--stop-above", "--stop-out-of-range", "--close-on-exit", "--dry-run", "--deadman-sec"]) {
       expect(text).toContain(flag);
     }
+    expect(text).toContain("https://atlas.based.one/api-keys");
+    expect(text).toContain("https://atlas-testnet.based.trade/api-keys");
     expect(parseConfig(["--help"], {}).help).toBe(true);
   });
 });

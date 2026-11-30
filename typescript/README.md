@@ -7,7 +7,8 @@ A grid trading bot for perpetuals (BTCUSDT by default) that trades **only throug
 USDⓈ-M Futures–compatible API at `api-testnet.based.trade` / `api.based.trade`: signed REST under `/fapi` and the user
 data stream. It has no runtime dependencies: Node 22's `fetch`, `WebSocket` and `node:crypto` are all it uses.
 
-**Testnet by default.** Any other API host needs `--allow-mainnet`. Always run `--dry-run` first.
+**Testnet by default.** `--network mainnet` trades real funds, after a warning and a 10 s countdown (see
+[Networks](#networks)). Always run `--dry-run` first.
 
 ## What it does
 
@@ -28,11 +29,35 @@ It places a ladder of limit orders between a lower and an upper price and trades
 It keeps itself honest: it follows the user data stream, reconciles with REST every 30 s, renews a dead-man switch,
 paces itself inside the rate limits, and cleans up on exit (below).
 
-## Get a TRADE API key (testnet)
+## Networks
 
-1. Open **<https://atlas-testnet.based.trade/api-keys>** and **connect the wallet** whose Atlas account the bot should
-   trade. The wallet must have enabled trading on Atlas (the app asks the first time you connect) and hold some testnet
-   USDT as margin.
+| `--network` | REST | WebSocket | API keys |
+|---|---|---|---|
+| `testnet` (default) | `https://api-testnet.based.trade` | `wss://api-testnet.based.trade` | <https://atlas-testnet.based.trade/api-keys> |
+| `mainnet` (real funds) | `https://api.based.trade` | `wss://api.based.trade` | <https://atlas.based.one/api-keys> |
+
+- `--network testnet|mainnet`, or `BASED_NETWORK` in the environment (the flag wins). The plan's first lines name the
+  network and its API keys page.
+- **A key works only on the network it was made on.** If the first signed request is refused with `-2014`/`-2015`, the
+  bot says the key may belong to the other network.
+- **`--network mainnet` is the opt-in for real funds.** A live mainnet run prints a warning and counts down 10 s before
+  it sends anything (cancels, leverage, orders); Ctrl-C during the countdown aborts with nothing sent. `--yes` skips the
+  countdown. A dry run never counts down.
+- `--base-url` (or `BASED_API_URL`) points the bot at a host of your own; the WebSocket is the same host, or `--ws-url`.
+  On the API's own hosts `--base-url` must agree with `--network`, else the bot refuses to start; any other host but
+  this machine counts as mainnet. `--allow-mainnet`, the older opt-in, still works for a mainnet `--base-url`; on its
+  own it changes nothing.
+- The market's rules, the mark and, with a key, the fees, the account and the leverage bracket all come from the network
+  the bot runs on; without a key the plan assumes Atlas's base fee tier.
+
+## Get a TRADE API key
+
+Keys are per network: testnet keys at <https://atlas-testnet.based.trade/api-keys>, mainnet keys at
+<https://atlas.based.one/api-keys>.
+
+1. Open the network's **API keys page** and **connect the wallet** whose Atlas account the bot should trade. The wallet
+   must have enabled trading on Atlas (the app asks the first time you connect) and hold some USDT as margin (testnet
+   USDT on the testnet).
 2. **Sign in** on the API keys page: the wallet signs a message proving it owns the address (free, no transaction).
 3. **Create a key** with permission **TRADE**. Pick **HMAC** (simplest) or **Ed25519** (no shared secret: generate a
    pair with `openssl genpkey -algorithm ed25519 -out based-ed25519.pem` and paste the public key from
@@ -67,6 +92,11 @@ npm run dry-run -- --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage
 # 3. Live, on testnet, with a stop-loss outside the range that closes the position.
 npm start -- --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage 5 \
   --stop-below 55000 --stop-above 65000 --close-on-stop
+
+# 4. Mainnet (real funds, a mainnet key): the same, with --network mainnet. Dry-run it first.
+npm run dry-run -- --network mainnet --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage 5
+npm start -- --network mainnet --lower 57000 --upper 63000 --grids 24 --qty 0.001 --leverage 5 \
+  --stop-below 55000 --stop-above 65000 --close-on-stop
 ```
 
 `npx tsx src/main.ts <options>` works too. Use `npm ci` rather than `npm install`: npm 10 (the one Node 22 ships)
@@ -75,23 +105,24 @@ installs it fine from the committed lockfile; npm 11 handles both.
 Stop it with **Ctrl-C** (or SIGTERM): it cancels its orders, disarms the dead-man switch, closes the position if
 `--close-on-exit`, and prints a summary. A second Ctrl-C exits at once and leaves the cleanup to the dead-man switch.
 
-A dry run against the testnet on 2026-11-30 (BTCUSDT's tick is 1 and its lot 0.00001 there; the mark was 59,732):
+A dry run against the testnet on 2026-11-30 (BTCUSDT's tick is 1 and its lot 0.00001 there; the mark was 59,516):
 
 ```text
-Based grid bot · DRY RUN: nothing is placed
-  API          https://api-testnet.based.trade (testnet), clock offset +10 ms
+Based grid bot · testnet · DRY RUN: nothing is placed
+  API          https://api-testnet.based.trade (testnet), clock offset +66 ms
+  API keys     https://atlas-testnet.based.trade/api-keys (a key works only on the network it was made on)
   Market       BTCUSDT, tick 1, lot 0.00001, min qty 0.00001, min notional 10 USDT, max leverage 40x
-  Mark         59,732
-  Range        56,745 – 62,719 (±5% around the mark), 20 grids, arithmetic: 0.48%–0.53% a grid
+  Mark         59,516
+  Range        56,540 – 62,492 (±5% around the mark), 20 grids, arithmetic: 0.48%–0.53% a grid
   Mode         neutral: buys below the start, sells above; no position opened at the start
-  Each order   0.00089 BTC (≈ 53.16 USDT at the mark); from --order-usdt 50: the least quantity worth that at the lowest level
+  Each order   0.00089 BTC (≈ 52.97 USDT at the mark); from --order-usdt 50: the least quantity worth that at the lowest level
   ...
-     11  SELL          60,031      0.00089           53.43
-     10  ·             59,732   (start: no order)
-      9  BUY           59,433      0.00089           52.90
+     11  SELL          59,814      0.00089           53.23
+     10  ·             59,516   (start: no order)
+      9  BUY           59,218      0.00089           52.70
   ...
-  Needs        cross equity ≥ 237.48 USDT for every order inside the range to fit the cap (start alone: 110.34; tightest: buy side near 62,719)
-  Liquidation  equity must be > 19.19 USDT to stay above maintenance margin across the range (worst near 62,719; fees and funding not counted)
+  Needs        cross equity ≥ 236.62 USDT for every order inside the range to fit the cap (start alone: 109.94; tightest: buy side near 62,492)
+  Liquidation  equity must be > 19.12 USDT to stay above maintenance margin across the range (worst near 62,492; fees and funding not counted)
 ```
 
 While it runs, a status line every 15 s:
@@ -112,9 +143,10 @@ is `GRID_POST_ONLY=1`); a flag wins over its variable. `--help` lists them.
 | Flag | Default | What |
 |---|---|---|
 | **Connection** | | |
-| `--base-url URL` | `https://api-testnet.based.trade` | REST base (also `BASED_API_URL`). The WebSocket is the same host. |
-| `--allow-mainnet` | off | Required to trade on any host but the testnet (or localhost). Real funds. |
-| `--ws-url URL` | from `--base-url` | WebSocket base, if different. |
+| `--network NET` | testnet | `testnet` or `mainnet` (also `BASED_NETWORK`): the REST and WebSocket hosts (see [Networks](#networks)). mainnet is real funds. |
+| `--base-url URL` | the network's | A custom REST host (also `BASED_API_URL`); must agree with `--network` on the API's own hosts. |
+| `--allow-mainnet` | off | The older opt-in, for a `--base-url` on the mainnet (or a custom) host. On its own it changes nothing. |
+| `--ws-url URL` | the network's | WebSocket base, if different. |
 | `--ed25519-key PATH` | | Ed25519 private key (PEM) to sign with, instead of `BASED_API_SECRET` (also `BASED_API_ED25519_KEY`). |
 | `--recv-window MS` | 5000 | `recvWindow` of signed requests. |
 | `BASED_API_KEY`, `BASED_API_SECRET` (env) | | The TRADE key; not needed for `--dry-run`. |
@@ -142,6 +174,7 @@ is `GRID_POST_ONLY=1`); a flag wins over its variable. `--help` lists them.
 | `--force` | off | Start even if the grid could pass the leverage cap or near liquidation inside its range (never if the orders placed at the start don't fit). |
 | **Run** | | |
 | `--dry-run` | off | Print the plan and the checks; send nothing. Needs no key (with one, it also reads the account). |
+| `--yes` | off | Mainnet: start without the 10 s countdown (the warning is still printed). |
 | `--status-sec S` | 15 | Status line period. |
 | `--reconcile-sec S` | 30 | REST reconcile period. |
 | `--deadman-sec S` | 60 | `countdownCancelAll` window, renewed every S/3 s; 0 turns it off. |
@@ -153,9 +186,10 @@ Exit codes: 0 stopped as asked, 1 refused or failed, 2 stopped by a safety stop,
 
 **Start-up.** Clock offset from `GET /fapi/v1/time` (and again on any `-1021`) → `exchangeInfo` (tick, lot, min/max
 quantity, min notional, rate limits) → mark (`premiumIndex`) → the plan → account, position, leverage bracket and fee
-rates → the checks below → cancel the bot's own leftover orders (by `clientOrderId` prefix, `DELETE batchOrders`;
-never anyone else's) → cross margin → `POST /fapi/v1/leverage` → user data stream → arm the dead-man switch → open a
-long/short grid's position at market → place the grid, nearest the mark first.
+rates → the checks below → on mainnet, the warning and the 10 s countdown → cancel the bot's own leftover orders (by
+`clientOrderId` prefix, `DELETE batchOrders`; never anyone else's) → cross margin → `POST /fapi/v1/leverage` → user
+data stream → arm the dead-man switch → open a long/short grid's position at market → place the grid, nearest the
+mark first.
 
 **Checks before starting** (the dry run prints them all):
 
@@ -220,7 +254,8 @@ fills, round trips, grid profit, fees, the position.
 
 ## Safety notes, before a live run
 
-- **Start on testnet.** Anything else needs `--allow-mainnet`, and is real money.
+- **Start on testnet.** Mainnet is real money: it takes `--network mainnet`, and a live run there counts down 10 s
+  before sending anything (Ctrl-C aborts). Dry-run on mainnet with your mainnet key before the first live run.
 - **The dead-man switch is per symbol and per account**: when it fires it cancels **every** open order of the account on
   that symbol, including ones placed by hand or by another bot. Two bots on one account and symbol also share it (one
   disarming it disarms it for both): give each bot its own account, or `--deadman-sec 0` on all but one.

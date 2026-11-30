@@ -48,7 +48,7 @@ async function main(): Promise<number> {
     signer = hmacSigner(cfg.apiSecret);
   }
   const api = new BasedRest({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, signer, recvWindow: cfg.recvWindow, log });
-  if (cfg.apiKey) log.info(`API key ${cfg.apiKey.slice(0, 4)}… (${signer?.kind ?? "no signer"}) on ${cfg.baseUrl}`);
+  if (cfg.apiKey) log.info(`API key ${cfg.apiKey.slice(0, 4)}… (${signer?.kind ?? "no signer"}) on ${cfg.baseUrl} (${cfg.network})`);
   const bot = new GridBot(cfg, { api, log });
 
   if (cfg.dryRun) return bot.dryRun();
