@@ -138,9 +138,17 @@ responsible for what it does with your account.
 
 ## Status
 
-The TypeScript bot was run live on the testnet (Atlas v0.0.4) on 2026-11-30: round trips, the dead-man switch after a
-`kill -9`, a restart with an existing position, and the Ctrl-C cleanup. Both bots have offline test suites (vitest and
-pytest) against fake exchanges, and their dry runs are checked against the public testnet.
+Both bots were run live on the testnet (Atlas v0.0.4) on 2026-11-30, each against a second account taking the other
+side of its orders:
+
+- **TypeScript:** grid round trips, the dead-man switch cancelling every order about 55 s after a `kill -9`, a restart
+  with an existing position (`--existing-position keep`), and the Ctrl-C cleanup (orders cancelled, position closed,
+  switch disarmed).
+- **Python (ccxt):** a grid round trip (sell filled, counter buy placed and filled, the sell put back), the dead-man
+  switch cancelling every order about 55 s after a `kill -9`, and the Ctrl-C cleanup.
+
+Both also have offline test suites (vitest and pytest) against fake exchanges, and their dry runs are checked against
+the public testnet.
 
 ## Repository layout
 
